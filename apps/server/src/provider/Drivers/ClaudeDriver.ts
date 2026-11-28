@@ -190,7 +190,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ...(provider.installed && provider.enabled && rejection.value
           ? {
               status: "error",
-              auth: { ...provider.auth, status: "unauthenticated", canLogout: false },
+              auth: {
+                ...provider.auth,
+                status: "unauthenticated",
+                canLogout: false,
+                loginRejected: true,
+              },
               message: "Claude rejected the saved sign-in. Sign in again to continue.",
             }
           : {}),
