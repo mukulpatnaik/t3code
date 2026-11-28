@@ -43,6 +43,8 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
+import * as ClaudeSignIn from "./Drivers/ClaudeSignIn.ts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
@@ -620,6 +622,69 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(effortLabels.some((label) => label.includes("capped"))).toBe(false);
       expect(snapshot.auth).toMatchObject({ status: "authenticated", email: "test@example.com" });
       expect(snapshot.usageLimits?.windows[0]?.usedPercent).toBe(100);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("keeps a rejected Claude login when a fresh startup probe reports usage limits", () =>
+    Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
+
+      const fixtures = yield* makeTildeProviderFixtures();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* HostProcess.HomeDirectory;
+      const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
+      const claudeId = ProviderInstanceId.make("claude_rejected_on_restart");
+      const key = ClaudeSignIn.rejectionCacheKey(
+        claudeId,
+        fixtures.claudeHomePath,
+        expandHomePath(fixtures.claudeBinaryPath, home),
+      );
+      const marker = path.join(providerStatusCacheDir, "claude-auth", key);
+      yield* fs.makeDirectory(path.dirname(marker), { recursive: true });
+      yield* fs.writeFileString(marker, "rejected");
+
+      const fetchUsage = vi.fn(async () => ({
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 12, resets_at: "2026-11-28T05:00:00Z" },
+        },
+      }));
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+        () =>
+          ({
+            initializationResult: async () => ({
+              commands: [],
+              account: { subscriptionType: "pro", tokenSource: "oauth" },
+            }),
+            usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: fetchUsage,
+          }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+
+      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            config: makeClaudeConfig({
+              enabled: true,
+              binaryPath: fixtures.claudeBinaryPath,
+              homePath: fixtures.claudeHomePath,
+            }),
+          },
+        },
+      });
+      const claude = yield* registry.getInstance(claudeId);
+
+      expect(yield* claude!.snapshot.refresh).toMatchObject({
+        status: "error",
+        auth: { status: "unauthenticated", loginRejected: true },
+        setup: { canAuthenticate: true },
+      });
+      expect(fetchUsage).toHaveBeenCalled();
+      expect(yield* fs.readFileString(marker)).toBe("rejected");
     }).pipe(Effect.provide(layerTest)),
   );
 

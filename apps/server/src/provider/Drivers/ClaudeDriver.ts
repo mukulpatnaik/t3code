@@ -1,5 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodeCrypto from "node:crypto";
 import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";
@@ -167,14 +165,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.provideService(Path.Path, path),
     );
     const browserLogin = yield* browserLoginFor(undefined);
-    const signInKey = NodeCrypto.createHash("sha256")
-      .update(instanceId)
-      .update("\0")
-      .update(configDir)
-      .update("\0")
-      .update(effectiveConfig.binaryPath)
-      .digest("hex");
-    const rejectionPath = path.join(host.paths.providerStatusCacheDir, "claude-auth", signInKey);
+    const rejectionPath = path.join(
+      host.paths.providerStatusCacheDir,
+      "claude-auth",
+      ClaudeSignIn.rejectionCacheKey(instanceId, configDir, effectiveConfig.binaryPath),
+    );
     const { rejection, setRejected } = yield* ClaudeSignIn.makeRejection(rejectionPath);
     const withSignInStatus = (provider: ServerProvider): ServerProvider => {
       if (!browserLogin || provider.auth.type === "apiKey" || provider.auth.type === "bedrock")
@@ -295,11 +290,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ),
           Effect.tap(({ capabilities }) =>
             Ref.set(lastGoodCapabilities, capabilities).pipe(
-              Effect.andThen(
-                capabilities.usage?.rate_limits_available === true
-                  ? setRejected(false)
-                  : Effect.void,
-              ),
+              // Claude can report usage limits while inference rejects the saved token.
               Effect.andThen(modelRoutes.record(capabilities.models ?? [])),
             ),
           ),

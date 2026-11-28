@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import { ProviderSetupError, type ProviderInstanceId } from "@t3tools/contracts";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import * as Deferred from "effect/Deferred";
@@ -10,6 +12,20 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+export function rejectionCacheKey(
+  instanceId: ProviderInstanceId,
+  configDir: string,
+  binaryPath: string,
+): string {
+  return NodeCrypto.createHash("sha256")
+    .update(instanceId)
+    .update("\0")
+    .update(configDir)
+    .update("\0")
+    .update(binaryPath)
+    .digest("hex");
+}
 
 export const makeRejection = Effect.fn("ClaudeSignIn.makeRejection")(function* (filePath: string) {
   const fs = yield* FileSystem.FileSystem;
