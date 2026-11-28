@@ -45,6 +45,16 @@ describe("unsentManualContinuationSource", () => {
     ).toBe(source);
   });
 
+  it("resends the original prompt after an initial authentication rejection", () => {
+    const source = run("src");
+    expect(
+      unsentManualContinuationSource(
+        run("r2", "src" as RunId),
+        projection([source], [attempt("a1", "src", 1)], [{ ...turn("a1"), retryPrompt: true }]),
+      ),
+    ).toBe(source);
+  });
+
   it("returns undefined once the source attempt was accepted", () => {
     const a1 = attempt("a1", "src", 1);
     expect(

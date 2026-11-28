@@ -150,6 +150,10 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   const gt = useGT();
   const messages = useMessages();
   const canRefresh = useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId));
+  const canSignIn = useAtomValue(serverEnvironment.startProviderAuth.permissionAtom(environmentId));
+  const startSignIn = useAtomCommand(serverEnvironment.startProviderAuth, {
+    label: "Claude sign-in",
+  });
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     label: "Refresh provider status",
   });
@@ -174,6 +178,8 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
 
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
   const isUnauthenticated = status.status === "error" && status.auth.status === "unauthenticated";
+  const canRecoverClaude =
+    isUnauthenticated && status.driver === "claudeAgent" && status.setup?.canAuthenticate;
   const incompatible = getIncompatibleVersion(status);
   const title = isUnauthenticated
     ? gt("{provider} is unauthenticated", { provider: providerName })
@@ -213,8 +219,19 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
             </SharedTooltipTrigger>
             <div className="flex flex-wrap items-center justify-end gap-3">
               {onOpenProviderSetup && hasProviderSetup(status) ? (
-                <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>
-                  <T>Open provider setup</T>
+                <InlineButton
+                  onClick={() => {
+                    onOpenProviderSetup(status.instanceId);
+                    if (canRecoverClaude && canSignIn) {
+                      void startSignIn({ environmentId, input: { instanceId: status.instanceId } });
+                    }
+                  }}
+                >
+                  {canRecoverClaude && canSignIn ? (
+                    <T>Sign in again</T>
+                  ) : (
+                    <T>Open provider setup</T>
+                  )}
                 </InlineButton>
               ) : null}
               <Button

@@ -2,6 +2,10 @@
 
 T3 Code drives your Claude Code installation, login, skills, and plugins. See [provider setup](./install.md#providers) for initial installation.
 
+## Sign in again
+
+If Claude rejects a saved subscription login, select **Sign in again** in the thread or open the Claude instance in **Settings → Providers**. Open the sign-in page and enter the authorization code Claude shows you. The CLI saves the login on the environment running the thread. Use **Resume thread** to retry a message Claude rejected before it started working.
+
 ## Multiple accounts and presets
 
 Isolate separate Claude accounts or router presets with distinct `CLAUDE_CONFIG_DIR` directories:

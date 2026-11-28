@@ -3723,13 +3723,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       | "server_error"
       | undefined;
     readonly text?: string;
+    readonly model?: string;
     readonly parentToolUseId?: string | null;
     readonly apiErrorParams?: unknown;
   }) =>
     claudeSdkFrame({
       type: "assistant",
       message: {
-        model: "claude-sonnet-4-6",
+        model: input.model ?? "claude-sonnet-4-6",
         id: `msg_${input.uuid}`,
         type: "message",
         role: "assistant",
@@ -3880,6 +3881,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       Partial<Pick<ClaudeAdapterV2.ClaudeAgentSdkQuerySession, "listPermissionRules">>;
     readonly environment?: NodeJS.ProcessEnv;
     readonly onSessionInit?: (cwd: string) => Effect.Effect<void>;
+    readonly onAuthenticationRejected?: ClaudeAdapterV2.ClaudeAdapterV2Options["onAuthenticationRejected"];
     readonly subagentLaunchToolUseId?: string;
     readonly subagentModel?: string;
     readonly nativeSessionId?: string;
@@ -3956,6 +3958,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         random: yield* SecureRandom.SecureRandom,
         idAllocator,
         ...(options?.onSessionInit ? { onSessionInit: options.onSessionInit } : {}),
+        ...(options?.onAuthenticationRejected
+          ? { onAuthenticationRejected: options.onAuthenticationRejected }
+          : {}),
         ...(options?.routeModelCatalog ? { routeModelCatalog: options.routeModelCatalog } : {}),
         continuationRequests: {
           offer: (request) =>
@@ -10048,8 +10053,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const configDir = "/synthetic/Claude config";
       // The adapter resolves the cwd on the host, which adds a drive letter on Windows.
       const cwd = NodePath.resolve("/synthetic/project");
+      const rejected = yield* Queue.unbounded<string | null>();
       const harness = yield* makeWakeHarnessWithOptions({
         environment: { CLAUDE_CONFIG_DIR: configDir },
+        onAuthenticationRejected: (cwd) => Queue.offer(rejected, cwd).pipe(Effect.asVoid),
       });
       const now = yield* DateTime.now;
       yield* harness.runtime.startTurn(
@@ -10071,6 +10078,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeAssistantErrorFrame({
           uuid: "00000000-0000-4000-8000-000000000606",
           error: "authentication_failed",
+          model: "<synthetic>",
         }),
         makeResultFrame({
           uuid: "00000000-0000-4000-8000-000000000607",
@@ -10086,6 +10094,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.include(terminal.failure.message, configDir);
       assert.include(terminal.failure.message, JSON.stringify(cwd));
       assert.notInclude(terminal.failure.message, "repeated API errors");
+      assert.equal(terminal.failure.code, "claude_authentication_rejected");
+      assert.isTrue(terminal.failure.retryable);
+      assert.equal(yield* Queue.take(rejected), cwd);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -10100,7 +10111,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
   it.effect("shows a 403 permission error instead of the login hint", () =>
     Effect.gen(function* () {
-      const harness = yield* makeWakeHarness;
+      const rejected = yield* Queue.unbounded<string | null>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        onAuthenticationRejected: (cwd) => Queue.offer(rejected, cwd).pipe(Effect.asVoid),
+      });
       const now = yield* DateTime.now;
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
@@ -10134,6 +10148,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.message, cliText);
       assert.equal(terminal.failure.code, "api_error_403");
+      assert.isTrue(Option.isNone(yield* Queue.poll(rejected)));
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

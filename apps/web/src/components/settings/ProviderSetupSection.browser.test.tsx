@@ -25,6 +25,7 @@ const setup = vi.hoisted(() => ({
   cancelInstall: vi.fn(),
   removeInstall: vi.fn(),
   confirm: vi.fn(),
+  openExternal: vi.fn(),
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -75,10 +76,12 @@ const publish = () =>
   });
 vi.mock(import("../../localApi"), async (original) => ({
   ...(await original()),
-  ensureLocalApi: () => ({ dialogs: { confirm: setup.confirm } }) as never,
+  ensureLocalApi: () =>
+    ({ dialogs: { confirm: setup.confirm }, shell: { openExternal: setup.openExternal } }) as never,
 }));
 
 import { ProviderSetupSection } from "./ProviderSetupSection";
+import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 
 const environmentId = EnvironmentId.make("remote-google");
 const instanceId = ProviderInstanceId.make("antigravity_work");
@@ -169,6 +172,7 @@ function resetSetup() {
   for (const command of [
     setup.startAuth,
     setup.completeAuth,
+    setup.respondAuth,
     setup.cancelAuth,
     setup.logoutAuth,
     setup.startInstall,
@@ -280,5 +284,51 @@ describe("Antigravity setup", () => {
     });
     expect(screen.button("Sign in")?.disabled).toBe(true);
     expect(setup.startAuth).not.toHaveBeenCalled();
+  });
+});
+
+it("opens Claude's browser sign-in page and sends the code to the selected provider instance", async () => {
+  resetSetup();
+  const claudeId = ProviderInstanceId.make("claude-work");
+  const claude = {
+    ...provider,
+    instanceId: claudeId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    status: "error",
+    auth: { status: "unauthenticated" },
+  } satisfies ServerProvider;
+  const url = "https://claude.ai/oauth/authorize?state=fixture";
+  setup.auth = authState({
+    instanceId: claudeId,
+    authorizationUrl: url,
+    interaction: {
+      id: "claude-authorization-code",
+      type: "credentials",
+      url,
+      fields: [{ name: "code", label: "Authorization code", secret: true }],
+    },
+  });
+  await using screen = await render(
+    <ProviderAuthenticationSection
+      environmentId={environmentId}
+      environmentLabel="Remote environment"
+      instanceId={claudeId}
+      provider={claude}
+      readOnly={false}
+    />,
+  );
+  await screen.getByRole("button", { name: "Open browser" }).click();
+  expect(setup.openExternal).toHaveBeenCalledWith(url);
+  const input = screen.container.querySelector<HTMLInputElement>('input[type="password"]')!;
+  await userEvent.fill(input, "fixture-code");
+  await screen.getByRole("button", { name: "Connect" }).click();
+  expect(setup.respondAuth).toHaveBeenCalledWith({
+    environmentId,
+    input: {
+      instanceId: claudeId,
+      flowId: "flow-1",
+      interactionId: "claude-authorization-code",
+      response: { type: "credentials", values: { code: "fixture-code" } },
+    },
   });
 });

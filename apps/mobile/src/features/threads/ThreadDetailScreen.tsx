@@ -120,6 +120,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useBarOverlap } from "../../components/ui/useBarInset";
+import { ControlPill } from "../../components/ui/ControlPill";
 import {
   useWorkspaceContentWidth,
   WorkspaceSettledContentWidthContext,
@@ -305,6 +306,7 @@ export interface ThreadDetailScreenProps {
   readonly onStopThread: () => void;
   /** Present while the thread's queue is held. */
   readonly onResumeQueue: (() => Promise<void>) | null;
+  readonly onClaudeSignIn?: (() => void) | null;
   readonly offersSideChat: boolean;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
@@ -1934,6 +1936,15 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      {props.onClaudeSignIn ? (
+                        <View className="items-center px-3 pb-2">
+                          <ControlPill
+                            variant="pill"
+                            label={gt("Sign in again")}
+                            onPress={props.onClaudeSignIn}
+                          />
+                        </View>
+                      ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}

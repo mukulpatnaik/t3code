@@ -94,11 +94,10 @@ function EnvironmentProviders({
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
 }) {
-  const accounts = providers.filter(canManageProvider);
-  // Claude has no in-app sign-in; each account is its own instance on a signed-in config folder.
-  const claudeAccounts = providers.filter(
-    (provider) => provider.driver === CLAUDE_DRIVER && !canManageProvider(provider),
+  const accounts = providers.filter(
+    (provider) => provider.driver !== CLAUDE_DRIVER && canManageProvider(provider),
   );
+  const claudeAccounts = providers.filter((provider) => provider.driver === CLAUDE_DRIVER);
   const canAddClaude = isManagedDriverAllowed(
     environment.serverConfig.managedPolicy,
     CLAUDE_DRIVER,
@@ -119,7 +118,11 @@ function EnvironmentProviders({
         </Text>
       ) : null}
       {claudeAccounts.map((provider) => (
-        <ClaudeAccount key={provider.instanceId} environment={environment} provider={provider} />
+        <ClaudeAccount key={provider.instanceId} environment={environment} provider={provider}>
+          {canManageProvider(provider) && provider.auth.status === "unauthenticated" ? (
+            <ProviderAccount environment={environment} provider={provider} divider={false} />
+          ) : null}
+        </ClaudeAccount>
       ))}
       {canAddClaude ? <AddClaudeAccount environment={environment} /> : null}
     </>

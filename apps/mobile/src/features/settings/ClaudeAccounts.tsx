@@ -11,7 +11,7 @@ import {
   type ProviderInstanceMutation,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { TextInput, View } from "react-native";
 import { m } from "../../i18n/messages";
 
@@ -67,9 +67,11 @@ function useProviderInstanceMutation(environment: SettingsTarget) {
 export function ClaudeAccount({
   environment,
   provider,
+  children,
 }: {
   readonly environment: SettingsTarget;
   readonly provider: ServerProvider;
+  readonly children?: ReactNode;
 }) {
   const gt = useGT();
   const [editing, setEditing] = useState(false);
@@ -156,6 +158,7 @@ export function ClaudeAccount({
           </Menu>
         )}
       </View>
+      {children}
       {editing ? (
         <ClaudeAccountForm
           environment={environment}

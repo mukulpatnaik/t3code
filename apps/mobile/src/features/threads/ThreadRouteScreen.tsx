@@ -26,6 +26,7 @@ import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
 import {
   AuthOrchestrationOperateScope,
+  AuthProvidersManageScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
   DEFAULT_SERVER_SETTINGS,
@@ -98,6 +99,7 @@ import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { threadEnvironment } from "../../state/threads";
+import { serverEnvironment } from "../../state/server";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   threadErrorText,
@@ -390,6 +392,11 @@ function ThreadRouteContent(
     selectedThread?.environmentId ?? null,
     AuthTerminalOperateScope,
   );
+  const canManageProviders = useEnvironmentScope(
+    selectedThread?.environmentId ?? null,
+    AuthProvidersManageScope,
+  );
+  const startProviderSignIn = useAtomCommand(serverEnvironment.startProviderAuth);
   const selectedThreadDetailState = props.selectedThreadDetailState;
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
   const { selectedThreadCwd } = useSelectedThreadWorktree();
@@ -1029,6 +1036,13 @@ function ThreadRouteContent(
   }
 
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const provider = serverConfig?.providers.find(
+    (entry) => entry.instanceId === selectedThread.modelSelection.instanceId,
+  );
+  const claudeSignInRequired =
+    provider?.driver === "claudeAgent" &&
+    provider.auth.status === "unauthenticated" &&
+    provider.setup?.canAuthenticate === true;
   return (
     <>
       {inspectorHeader}
@@ -1139,7 +1153,18 @@ function ThreadRouteContent(
         onRemoveDraftImage={composer.onRemoveDraftImage}
         serverConfig={serverConfig}
         onStopThread={awaitingBootstrapTurn ? handleCancelWorktreeSetup : handleStopThread}
-        onResumeQueue={composer.canResume ? handleResumeQueue : null}
+        onResumeQueue={composer.canResume && !claudeSignInRequired ? handleResumeQueue : null}
+        onClaudeSignIn={
+          claudeSignInRequired && canManageProviders
+            ? () => {
+                navigation.navigate("SettingsProviderAccounts");
+                void startProviderSignIn({
+                  environmentId,
+                  input: { instanceId: provider.instanceId },
+                });
+              }
+            : null
+        }
         onSendMessage={composer.onSendMessage}
         offersSideChat={composer.sideChatUnavailableReason === null}
         onSendCommand={composer.onSendCommand}

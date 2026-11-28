@@ -18,6 +18,10 @@ export function latestRootProviderFailure(
   return latestRootProviderFailureItem(run, turnItems)?.failure ?? null;
 }
 
+export function isClaudeAuthenticationRetry(failure: OrchestrationV2ProviderFailure | null) {
+  return failure?.code === "claude_authentication_rejected" && failure.retryable === true;
+}
+
 export function latestRootProviderFailureItem(
   run: OrchestrationV2Run | null,
   turnItems: ReadonlyArray<FailureScanTurnItem>,

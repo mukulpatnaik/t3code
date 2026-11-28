@@ -912,9 +912,7 @@ export default function ChatView(props: ChatViewProps) {
     !isServerThread || serverProjection === null
       ? null
       : deriveResumableRunId(serverProjection, serverRuntime);
-  const canResume =
-    serverProjection !== null &&
-    canResumeThread(serverProjection, resumableRunId, hasHeldQueuedRuns);
+
   const parentSubagentThreadId =
     activeThread?.lineage.relationshipToParent === "subagent"
       ? activeThread.lineage.parentThreadId
@@ -1458,6 +1456,13 @@ export default function ChatView(props: ChatViewProps) {
   const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
   const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;
   const activeProviderStatus = selectedProviderEntry?.snapshot ?? null;
+  const canResume =
+    serverProjection !== null &&
+    !(
+      serverRuntime?.lastErrorCode === "claude_authentication_rejected" &&
+      activeProviderStatus?.auth.status === "unauthenticated"
+    ) &&
+    canResumeThread(serverProjection, resumableRunId, hasHeldQueuedRuns);
   const activeUsageModel =
     [
       composerModelSelectionApplies ? composerSelectedModelSelection : null,

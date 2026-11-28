@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";
@@ -12,6 +14,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
@@ -63,12 +66,16 @@ import {
 } from "@t3tools/provider-core/server/snapshotSettings";
 import {
   makeClaudeCapabilitiesCacheKey,
+  makeClaudeEnvironment,
   makeClaudeContinuationGroupKey,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
+import { resolveClaudeSdkExecutablePath } from "./ClaudeExecutable.ts";
+import { hasClaudeAuthenticationOverride } from "./ClaudeSkills.ts";
+import * as ClaudeSignIn from "./ClaudeSignIn.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
@@ -148,6 +155,47 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     );
     const continuationGroupKey = yield* makeClaudeContinuationGroupKey(effectiveConfig, processEnv);
     const configDir = yield* resolveClaudeHomePath(effectiveConfig, processEnv);
+    const browserLoginFor = Effect.fn("ClaudeDriver.browserLoginFor")(
+      function* (cwd: string | undefined) {
+        if (/--settings(?:[=\s]|$)/.test(effectiveConfig.launchArgs)) return false;
+        const inheritedHome = processEnv.CLAUDE_CONFIG_DIR?.trim();
+        if (!effectiveConfig.homePath && inheritedHome && !path.isAbsolute(inheritedHome))
+          return false;
+        return !(yield* hasClaudeAuthenticationOverride(effectiveConfig, cwd, processEnv));
+      },
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    const browserLogin = yield* browserLoginFor(undefined);
+    const signInKey = NodeCrypto.createHash("sha256")
+      .update(instanceId)
+      .update("\0")
+      .update(configDir)
+      .update("\0")
+      .update(effectiveConfig.binaryPath)
+      .digest("hex");
+    const rejectionPath = path.join(host.paths.providerStatusCacheDir, "claude-auth", signInKey);
+    const { rejection, setRejected } = yield* ClaudeSignIn.makeRejection(rejectionPath);
+    const withSignInStatus = (provider: ServerProvider): ServerProvider => {
+      if (!browserLogin || provider.auth.type === "apiKey" || provider.auth.type === "bedrock")
+        return provider;
+      return {
+        ...provider,
+        setup: {
+          ...provider.setup,
+          canInstall: provider.setup?.canInstall ?? false,
+          canAuthenticate: true,
+        },
+        auth: { ...provider.auth, canLogout: false },
+        ...(provider.installed && provider.enabled && rejection.value
+          ? {
+              status: "error",
+              auth: { ...provider.auth, status: "unauthenticated", canLogout: false },
+              message: "Claude rejected the saved sign-in. Sign in again to continue.",
+            }
+          : {}),
+      };
+    };
     const accountConfigPath = yield* ClaudeResetCredits.claudeAccountConfigPath(
       effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim()
         ? configDir
@@ -194,6 +242,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       {
         scopedLimitNames,
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        onAuthenticationRejected: Effect.fn("ClaudeDriver.onAuthenticationRejected")(
+          function* (cwd) {
+            if (!browserLogin || !(yield* browserLoginFor(cwd ?? undefined))) return;
+            const current = yield* snapshot.getSnapshot;
+            if (current.auth.type === "apiKey" || current.auth.type === "bedrock") return;
+            yield* setRejected(true);
+          },
+        ),
         onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
         modelCatalog,
         routeModelCatalog: modelRoutes.route,
@@ -234,6 +290,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ),
           Effect.tap(({ capabilities }) =>
             Ref.set(lastGoodCapabilities, capabilities).pipe(
+              Effect.andThen(
+                capabilities.usage?.rate_limits_available === true
+                  ? setRejected(false)
+                  : Effect.void,
+              ),
               Effect.andThen(modelRoutes.record(capabilities.models ?? [])),
             ),
           ),
@@ -490,6 +551,28 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       ),
     );
 
+    const auth =
+      browserLogin &&
+      (yield* ClaudeSignIn.make({
+        instanceId,
+        binaryPath: yield* resolveClaudeSdkExecutablePath(effectiveConfig.binaryPath, processEnv),
+        cwd: stateDir,
+        environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+        credentialKey: `claude:login:${configDir}`,
+        available: snapshot.getSnapshot.pipe(
+          Effect.map(
+            (provider) => provider.auth.type !== "apiKey" && provider.auth.type !== "bedrock",
+          ),
+        ),
+        onSignedIn: setRejected(false).pipe(
+          Effect.andThen(Ref.set(lastGoodCapabilities, undefined)),
+          Effect.andThen(Cache.invalidateAll(capabilitiesProbeCache)),
+          Effect.andThen(snapshot.refresh),
+          Effect.asVoid,
+        ),
+      }));
+    const getSnapshot = snapshot.getSnapshot.pipe(Effect.map(withSignInStatus));
+
     return {
       instanceId,
       driverKind: DRIVER_KIND,
@@ -500,7 +583,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       displayName,
       accentColor,
       enabled,
-      snapshot,
+      ...(auth ? { auth } : {}),
+      snapshot: {
+        ...snapshot,
+        getSnapshot,
+        refresh: snapshot.refresh.pipe(Effect.map(withSignInStatus)),
+        streamChanges: Stream.merge(
+          snapshot.streamChanges.pipe(Stream.map(withSignInStatus)),
+          SubscriptionRef.changes(rejection).pipe(Stream.mapEffect(() => getSnapshot)),
+        ),
+      },
       invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
       workspaceRescans: Stream.fromQueue(workspaceRescans),
       // Unreadable settings report no limit; the thread's own notice covers a refused mode.
@@ -522,7 +614,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
         ),
       snapshotForCwd: (cwd: string) =>
-        snapshot.getSnapshot.pipe(
+        getSnapshot.pipe(
           Effect.flatMap((machineSnapshot) =>
             probeClaudeWorkspaceSnapshot(effectiveConfig, machineSnapshot, cwd, processEnv),
           ),

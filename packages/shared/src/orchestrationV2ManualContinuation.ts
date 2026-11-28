@@ -12,7 +12,9 @@ export function unsentManualContinuationSource(
   if (sourceId === undefined) return undefined;
   const runs = new Map(projection.runs.map((source) => [source.id, source]));
   const acceptedAttempts = new Set(
-    projection.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
+    projection.providerTurns
+      .filter((turn) => isDeliveredProviderTurn(turn) && turn.retryPrompt !== true)
+      .map((turn) => turn.runAttemptId),
   );
   const latestAttempt = (
     runId: OrchestrationV2Run["id"],

@@ -6196,6 +6196,7 @@ export interface ClaudeAdapterV2Options {
   readonly queryRunner: ClaudeAgentSdkQueryRunnerShape;
   readonly scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
+  readonly onAuthenticationRejected?: (cwd: string | null) => Effect.Effect<void>;
   /**
    * Called with the requested cwd on a process's first init message, after its synchronous
    * SessionStart hooks have run, so cwd-keyed workspace scans can be refreshed.
@@ -10261,6 +10262,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly failure?: OrchestrationV2ProviderFailure;
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
+          readonly retryPrompt?: boolean;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -10520,6 +10522,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     status: input.status,
                     completedAt: input.completedAt,
                   }),
+                  ...(input.retryPrompt ? { retryPrompt: true as const } : {}),
                   turnTokenUsage: normalizeClaudeTurnTokenUsage(
                     input.result,
                     input.context.subagentsByTaskId.size > 0 ||
@@ -13084,6 +13087,24 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     failureHint,
                     usageLimited,
                   );
+            const authenticationRejected =
+              resultFailure !== null &&
+              message.subtype === "success" &&
+              (message.api_error_status === 401 ||
+                (message.api_error_status == null &&
+                  context.authenticationFailureMessage !== undefined &&
+                  /\bAPI Error: 401\b/i.test(message.result)));
+            if (authenticationRejected && adapterOptions.onAuthenticationRejected) {
+              yield* adapterOptions.onAuthenticationRejected(context.input.runtimePolicy.cwd);
+            }
+            // An initial rejection produced no model work to resume. Retry the original prompt.
+            const retryPrompt =
+              authenticationRejected &&
+              context.assistant.streamItems.size === 0 &&
+              context.toolCalls.size === 0 &&
+              context.rootModels.size === 0 &&
+              context.steeredSegmentUsage.length === 0 &&
+              context.pendingSteers.size === 0;
             const resultResetAt =
               resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
             // An untyped rejection without a reset is the gateway's own 429; its text names the reset.
@@ -13109,7 +13130,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const terminalFailure =
               resultFailure?.class === "usage_limit"
                 ? { ...resultFailure, resetAt }
-                : resultFailure;
+                : resultFailure && retryPrompt
+                  ? { ...resultFailure, code: "claude_authentication_rejected", retryable: true }
+                  : resultFailure;
             const status = interrupted
               ? "interrupted"
               : limitedCompaction !== null
@@ -13143,6 +13166,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               status,
               completedAt,
               result: message,
+              retryPrompt,
               ...(terminalFailure === null ? {} : { failure: terminalFailure }),
             });
           }
@@ -16167,7 +16191,12 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     input: ProviderAdapterDriverCreateInput<ClaudeSettings>,
     hooks: Pick<
       ClaudeAdapterV2Options,
-      "scopedLimitNames" | "onUsageLimits" | "onSessionInit" | "modelCatalog" | "routeModelCatalog"
+      | "scopedLimitNames"
+      | "onUsageLimits"
+      | "onAuthenticationRejected"
+      | "onSessionInit"
+      | "modelCatalog"
+      | "routeModelCatalog"
     > = {},
   ) {
     const { instanceId, environment, enabled, config } = input;
