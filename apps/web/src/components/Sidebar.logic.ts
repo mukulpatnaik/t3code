@@ -1047,6 +1047,25 @@ export function resolveWindowTitleThreadStatus(
   }
 }
 
+const FOLDER_ROW_MERGED_PULL_REQUEST_MS = 3 * 24 * 60 * 60 * 1000;
+
+/**
+ * One-line folder rows keep a pull request badge only while it still asks for attention:
+ * open (not draft), or merged in the last three days. A merge with no known time stays hidden.
+ */
+export function shouldShowFolderRowPullRequest(
+  pullRequest: {
+    readonly state: "open" | "draft" | "merged" | "closed";
+    readonly mergedAt: string | null;
+  },
+  now: number,
+): boolean {
+  if (pullRequest.state === "open") return true;
+  if (pullRequest.state !== "merged" || pullRequest.mergedAt === null) return false;
+  const mergedAt = Date.parse(pullRequest.mergedAt);
+  return Number.isFinite(mergedAt) && now - mergedAt <= FOLDER_ROW_MERGED_PULL_REQUEST_MS;
+}
+
 /**
  * The dot on a closed boring-sidebar folder: the most urgent state among its
  * hidden threads. Waiting threads stay quiet, like their rows.

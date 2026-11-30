@@ -39,6 +39,7 @@ import {
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
   resolveSidebarFolderDot,
+  shouldShowFolderRowPullRequest,
   sidebarFolderExpansionKeys,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
@@ -1950,5 +1951,29 @@ describe("filterSidebarV2VisibleThreads", () => {
     expect(
       filterSidebarV2VisibleThreads([left, archived], null, new Set()).map((entry) => entry.id),
     ).toEqual(["thread-left"]);
+  });
+});
+
+describe("shouldShowFolderRowPullRequest", () => {
+  const now = Date.parse("2026-11-30T12:00:00.000Z");
+  const daysAgo = (days: number) => new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
+
+  it("shows open pull requests and hides drafts and closed ones", () => {
+    expect(shouldShowFolderRowPullRequest({ state: "open", mergedAt: null }, now)).toBe(true);
+    expect(shouldShowFolderRowPullRequest({ state: "draft", mergedAt: null }, now)).toBe(false);
+    expect(shouldShowFolderRowPullRequest({ state: "closed", mergedAt: null }, now)).toBe(false);
+  });
+
+  it("shows merged pull requests for three days", () => {
+    expect(shouldShowFolderRowPullRequest({ state: "merged", mergedAt: daysAgo(1) }, now)).toBe(
+      true,
+    );
+    expect(shouldShowFolderRowPullRequest({ state: "merged", mergedAt: daysAgo(3) }, now)).toBe(
+      true,
+    );
+    expect(shouldShowFolderRowPullRequest({ state: "merged", mergedAt: daysAgo(4) }, now)).toBe(
+      false,
+    );
+    expect(shouldShowFolderRowPullRequest({ state: "merged", mergedAt: null }, now)).toBe(false);
   });
 });

@@ -681,6 +681,51 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+/* Running thread titles (components/ShimmerText.tsx): a band sweeps the characters, each one
+   brightening and growing a little as it passes. Characters are inline blocks so they can scale;
+   words are inline blocks so a wrap keeps them whole. The row pauses it offscreen and in a hidden
+   window through observeVisibleAnimation. */
+@utility shimmer-text {
+  --shimmer-base: 0.55;
+
+  @variant dark {
+    --shimmer-base: 0.35;
+  }
+}
+
+@utility shimmer-text-word {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+/* One character every 30 ms, or less on a long title, so the band crosses any title in 1.1 s
+   at most, inside the 1.6 s loop. */
+@utility shimmer-text-char {
+  display: inline-block;
+  opacity: var(--shimmer-base);
+  animation: shimmer-text-char 1.6s linear infinite;
+  animation-delay: calc(var(--shimmer-index) * min(30ms, 1100ms / var(--shimmer-count)));
+  animation-play-state: var(--visible-animation-state, paused);
+
+  @media (prefers-reduced-motion: reduce), (forced-colors: active) {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+@keyframes shimmer-text-char {
+  0%,
+  28%,
+  100% {
+    opacity: var(--shimmer-base);
+    transform: scale(1);
+  }
+  14% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
 @utility live-activity-focus-aligned {
   width: calc(100% - var(--live-activity-focus-width) - var(--live-activity-focus-width));
   margin-inline-start: var(--live-activity-focus-width);

@@ -1,7 +1,7 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
-import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
+import { ThreadTerminalStatusButton, ChangeRequestStatusIcon } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -110,6 +110,7 @@ import {
   withoutRemovedCheckout,
   useSidebarRowSubscriptionLease,
   setFileDragActive,
+  shouldShowFolderRowPullRequest,
 } from "../Sidebar.logic";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
 import {
@@ -153,6 +154,7 @@ import {
   type SidebarRowToken,
 } from "./sidebarRowLayout";
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
+import { ShimmerText } from "../ShimmerText";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
@@ -202,6 +204,21 @@ function RelativeTimeLabel(props: { timestamp: string | null }) {
   return props.timestamp === null
     ? null
     : compactSidebarTimeLabel(props.timestamp, Date.parse(`${nowMinute}:00.000Z`), m);
+}
+
+/** Keeps its own minute clock so only merged badges re-render as the window runs out. */
+function RecentlyMergedPullRequest(props: {
+  mergedAt: string;
+  fallback: ReactNode;
+  children: ReactNode;
+}) {
+  const nowMinute = useNowMinute();
+  return shouldShowFolderRowPullRequest(
+    { state: "merged", mergedAt: props.mergedAt },
+    Date.parse(`${nowMinute}:00.000Z`),
+  )
+    ? props.children
+    : props.fallback;
 }
 
 export function JumpHintBadge(props: { label: string }) {
@@ -645,8 +662,9 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
-  // "folder-multiline" adds the card's top and bottom line items under it.
-  variant: "card" | "slim" | "folder" | "folder-multiline";
+  // "folder-multiline" adds the card's top and bottom line items under it;
+  // "shelf" is a quiet two-line Settled row in the boring sidebar.
+  variant: "card" | "slim" | "folder" | "folder-multiline" | "shelf";
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
   variantAction: SidebarSweepAction;
@@ -1203,6 +1221,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  // A running thread's title shimmers; a regenerating one keeps its own sweep instead.
+  const titleShimmers = !isRegeneratingTitle && (status === "working" || status === "preparing");
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1212,14 +1232,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     />
   ) : (
     <span
-      ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
+      ref={isRegeneratingTitle || titleShimmers ? observeVisibleAnimation : undefined}
       className={cn(
         "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
         shouldRecede ? "font-normal" : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
-          : variant !== "slim"
+          : variant !== "slim" && variant !== "shelf"
             ? cn(
                 titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
                 shouldRecede
@@ -1241,7 +1261,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
-      {thread.title}
+      {titleShimmers ? <ShimmerText text={thread.title} /> : thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
       ) : null}
@@ -1269,6 +1289,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         side="right"
       />
     ) : null;
+  const prState =
+    prBadgeShape?.state ??
+    (pr ? (pr.state === "open" && pr.isDraft === true ? "draft" : pr.state) : null);
+  let prMergedAt: string | null = null;
+  for (const link of supportsMultiplePullRequests ? thread.pullRequests : []) {
+    const at =
+      link.snapshot?.mergedAt ??
+      (link.snapshot?.state === "merged" ? link.snapshot.updatedAt : null);
+    if (at && (prMergedAt === null || Date.parse(at) > Date.parse(prMergedAt))) prMergedAt = at;
+  }
+  if (prMergedAt === null && pr?.state === "merged") prMergedAt = pr.updatedAt ?? null;
   const firstIssue = thread.issues?.[0];
   const issueCount = thread.issues?.length ?? 0;
   const issueState = useSidebarLinkedIssueState(
@@ -1652,7 +1683,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         token.id !== "projectIcon" &&
         token.id !== "projectName" &&
         token.id !== "title" &&
-        token.id !== "time",
+        token.id !== "time" &&
+        // Folder rows lead with the provider instead.
+        token.id !== "agents",
     );
   const resolvedLines = resolveSidebarRowLines(
     inFolderVariant
@@ -1715,10 +1748,53 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+  // One link badge fits beside a one-line folder title: an open or recently merged pull
+  // request, otherwise the linked issue.
+  const folderIssueBadge = shows("issues") ? issueBadge : null;
+  const folderLinkBadge = !shows("pullRequest") ? (
+    folderIssueBadge
+  ) : prState === "open" ? (
+    prBadge
+  ) : prState === "merged" && prMergedAt !== null ? (
+    <RecentlyMergedPullRequest mergedAt={prMergedAt} fallback={folderIssueBadge}>
+      {prBadge}
+    </RecentlyMergedPullRequest>
+  ) : (
+    folderIssueBadge
+  );
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
+    const shelf = variant === "shelf";
+    const twoLine = multiline || shelf;
+    const shelfPrNumber = shelf ? (pr?.number ?? currentLinkedPr?.number ?? null) : null;
+    // Settled rows name their project and pull request in plain muted text under the title.
+    const shelfLine = shelf ? (
+      <div
+        className={cn(
+          "flex h-3.5 min-w-0 items-center gap-1 text-2xs text-secondary-label opacity-80",
+          shows("agents") && "ps-6.5",
+        )}
+      >
+        <span className="min-w-0 truncate">{props.projectDisplayName ?? gt("No project")}</span>
+        {shelfPrNumber !== null ? (
+          <>
+            <span aria-hidden>·</span>
+            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+              {prState !== null ? (
+                <ChangeRequestStatusIcon
+                  state={prState === "draft" ? "open" : prState}
+                  isDraft={prState === "draft"}
+                  className="size-2.5"
+                />
+              ) : null}
+              #{shelfPrNumber}
+            </span>
+          </>
+        ) : null}
+      </div>
+    ) : null;
     return (
       <li
         data-thread-item={threadKey}
@@ -1727,6 +1803,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         className={cn(
           "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
           metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
+          shelf && "[contain-intrinsic-size:auto_--spacing(11.5)]",
           sortable?.isDragging && "relative z-20",
         )}
       >
@@ -1742,15 +1819,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               data-sidebar-parent={props.navigationParent}
               aria-label={accessibility.label}
               aria-current={accessibility.current}
-              data-testid={inFolder ? "sidebar-row-folder" : "sidebar-row-slim"}
+              data-testid={
+                inFolder ? "sidebar-row-folder" : shelf ? "sidebar-row-shelf" : "sidebar-row-slim"
+              }
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
                 rowSurfaceClassName,
-                multiline
+                twoLine
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
-                // Lines titles up with the folder name, past its chevron and icon.
-                inFolder && "ps-9",
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -1763,8 +1840,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           }
         >
           {/* `contents` keeps one-line rows a single flex row. */}
-          <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : (
+          <div
+            className={
+              twoLine ? cn("flex min-w-0 items-center gap-2.5", shelf ? "h-5" : "h-6") : "contents"
+            }
+          >
+            {inFolder ? (
+              shows("agents") ? (
+                <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center">
+                  {providerIcon}
+                </span>
+              ) : null
+            ) : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",
@@ -1772,7 +1859,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0",
                 )}
               >
-                {props.project ? (
+                {shelf ? (
+                  shows("agents") ? (
+                    <span aria-hidden className="pointer-events-none inline-flex">
+                      {providerIcon}
+                    </span>
+                  ) : null
+                ) : props.project ? (
                   <ProjectFavicon project={props.project} className="size-4" />
                 ) : null}
               </span>
@@ -1782,8 +1875,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {multiline ? titleLineItems : null}
             {pinIndicator}
             {hostPressureIcon}
+            {inFolder && !multiline ? folderLinkBadge : null}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
-            {multiline || !shows("issues") ? null : issueBadge}
+            {multiline || inFolder || shelf || !shows("issues") ? null : issueBadge}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
@@ -1810,9 +1904,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <PendingSyncLabel />
                     </span>
                   ) : variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
-                    <span className="inline-flex items-center gap-1 text-xs text-info-foreground tabular-nums">
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1 tabular-nums",
+                        shelf ? "text-2xs opacity-70" : "text-xs text-info-foreground",
+                      )}
+                    >
                       {/* The clock tells a wake time from an age at a glance. */}
-                      <AlarmClockIcon aria-hidden className="size-3" />
+                      <AlarmClockIcon aria-hidden className={shelf ? "size-2.5" : "size-3"} />
                       {props.snoozeWakeLabelText}
                     </span>
                   ) : (inFolder ? isWokeStatus : isWoke) ? (
@@ -1838,18 +1937,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       }
                     />
                   ) : inFolder && topStatus ? (
-                    // Folder rows have no status line, so the status takes the time slot.
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1 text-xs font-medium",
-                        topStatus.className,
-                      )}
-                    >
-                      <TopStatusIcon icon={topStatus.icon} className="size-3" />
-                      {topStatus.label}
+                    // Folder rows have no status line, so the status takes the time slot as an icon.
+                    <span className={cn("inline-flex items-center", topStatus.className)}>
+                      <TopStatusIcon icon={topStatus.icon} className="size-3.5" />
+                      <span className="sr-only">{topStatus.label}</span>
                     </span>
                   ) : (
-                    <span className="text-xs">
+                    <span className={inFolder || shelf ? "text-2xs opacity-70" : "text-xs"}>
                       <RelativeTimeLabel
                         timestamp={
                           variantAction === "unsettle"
@@ -1927,7 +2021,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {props.sweepAction !== null ? dragDestination : null}
           </div>
-          {multiline ? metaLine : null}
+          {multiline ? metaLine : shelfLine}
         </ThreadHoverCardTrigger>
       </li>
     );

@@ -3590,7 +3590,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           : "folder"
                         : isCard
                           ? "card"
-                          : "slim";
+                          : boringSidebarEnabled && (section === "settled" || section === "snoozed")
+                            ? "shelf"
+                            : "slim";
                       return (
                         <SortableThreadRow
                           key={threadKey}
