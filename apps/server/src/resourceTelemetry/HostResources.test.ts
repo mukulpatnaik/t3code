@@ -273,6 +273,7 @@ const quiet: HostResources.PressureSample = {
   darwinMemoryLevel: null,
   cpuSome: 0,
   ioFull: 0,
+  diskBusy: 0.5,
   loadPerCpu: null,
   cpuIdle: null,
   diskFreeBytes: 500 * GiB,
@@ -286,6 +287,7 @@ const unread: HostResources.PressureSample = {
   darwinMemoryLevel: null,
   cpuSome: null,
   ioFull: null,
+  diskBusy: null,
   loadPerCpu: null,
   cpuIdle: null,
   diskFreeBytes: null,
@@ -303,6 +305,21 @@ describe("pressure levels", () => {
     expect(HostResources.psiAverage(text, "some", "avg10")).toBe(12.5);
     expect(HostResources.psiAverage(text, "full", "avg60")).toBe(1);
     expect(HostResources.psiAverage("", "full", "avg10")).toBeNull();
+  });
+
+  it("reads how busy the busiest disk was between two diskstats readings", () => {
+    const reading = (nvmeTicks: number, sdaTicks: number) =>
+      HostResources.diskIoTicks(
+        ` 259       0 nvme0n1 10 0 20 30 40 0 50 60 0 ${nvmeTicks} 90 0 0 0 0\n` +
+          `   8       0 sda 1 0 2 3 4 0 5 6 0 ${sdaTicks} 9\n`,
+      );
+    const before = reading(1_000, 500);
+    expect(before.get("nvme0n1")).toBe(1_000);
+    expect(HostResources.busiestDiskShare(before, reading(1_100, 3_000), 5_000)).toBe(0.5);
+    expect(HostResources.busiestDiskShare(before, reading(1_000, 500), 5_000)).toBe(0);
+    // A counter that went backwards (a device re-added) is skipped rather than read as busy.
+    expect(HostResources.busiestDiskShare(before, reading(10, 10), 5_000)).toBeNull();
+    expect(HostResources.diskIoTicks("")).toEqual(new Map());
   });
 
   it("keeps small agents listed while rounding large ones coarsely", () => {
@@ -425,6 +442,24 @@ describe("pressure levels", () => {
       name: "storage stalling every task",
       previous: {},
       sample: { ...quiet, ioFull: 12 },
+      expected: { io: "elevated" },
+    },
+    {
+      name: "I/O waits while every disk is idle, as a terminal's io_uring reads",
+      previous: {},
+      sample: { ...quiet, ioFull: 95, diskBusy: 0.01 },
+      expected: {},
+    },
+    {
+      name: "an I/O overload whose disks went idle",
+      previous: { io: "severe" },
+      sample: { ...quiet, ioFull: 95, diskBusy: 0 },
+      expected: {},
+    },
+    {
+      name: "I/O stalls before a second disk reading",
+      previous: { io: "elevated" },
+      sample: { ...quiet, ioFull: 95, diskBusy: null },
       expected: { io: "elevated" },
     },
     {
