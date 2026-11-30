@@ -3651,6 +3651,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           environmentMachine={
                             environmentMachineById.get(thread.environmentId) ?? "server"
                           }
+                          onOtherMachine={
+                            primaryEnvironmentId !== null &&
+                            thread.environmentId !== primaryEnvironmentId
+                          }
                           project={
                             projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null
                           }

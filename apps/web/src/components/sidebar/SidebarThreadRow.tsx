@@ -689,6 +689,8 @@ type SidebarThreadRowProps = {
   jumpLabel: string | null;
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
+  // The thread runs on another machine than this client's own environment.
+  onOtherMachine?: boolean | undefined;
   project: EnvironmentProject | null;
   projectDisplayName: string | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
@@ -1769,6 +1771,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const shelf = variant === "shelf";
     const twoLine = multiline || shelf;
     const shelfPrNumber = shelf ? (pr?.number ?? currentLinkedPr?.number ?? null) : null;
+    const showsShelfMachine = props.onOtherMachine === true && props.environmentLabel !== null;
     // Settled rows name their project and pull request in plain muted text under the title.
     const shelfLine = shelf ? (
       <div
@@ -1777,7 +1780,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           shows("agents") && "ps-6.5",
         )}
       >
-        <span className="min-w-0 truncate">{props.projectDisplayName ?? gt("No project")}</span>
+        <span className={cn("min-w-0 truncate", showsShelfMachine && "max-w-3/5 shrink-0")}>
+          {props.projectDisplayName ?? gt("No project")}
+        </span>
+        {showsShelfMachine ? (
+          <>
+            <span aria-hidden>·</span>
+            {/* The machine name gives way first, so the project stays readable. */}
+            <span className="min-w-6 truncate">{props.environmentLabel}</span>
+          </>
+        ) : null}
         {shelfPrNumber !== null ? (
           <>
             <span aria-hidden>·</span>
@@ -1875,6 +1887,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {multiline ? titleLineItems : null}
             {pinIndicator}
             {hostPressureIcon}
+            {inFolder && !multiline && props.onOtherMachine ? compactEnvironment : null}
             {inFolder && !multiline ? folderLinkBadge : null}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || inFolder || shelf || !shows("issues") ? null : issueBadge}
